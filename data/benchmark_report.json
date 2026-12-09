@@ -1,0 +1,33 @@
+{
+  "fixture": {
+    "versions": 200000,
+    "queries": 32,
+    "k": 5,
+    "seed": 20261208
+  },
+  "cpu": {
+    "avx2": true,
+    "popcnt": true
+  },
+  "repeats": 25,
+  "route_ref_exhaustive": {
+    "ms_per_batch_avg": 290.092,
+    "ms_per_batch_best": 273.74,
+    "peak_scratch_kib": 1923.5,
+    "rows_last_run": 160
+  },
+  "route_engine_accelerated": {
+    "ms_per_batch_avg": 39.904,
+    "ms_per_batch_best": 38.035,
+    "peak_scratch_kib": 351.6,
+    "rows_last_run": 160
+  },
+  "speedup_avg": 7.27,
+  "delist": {
+    "batch_size": 400,
+    "elapsed_ms": 4.838,
+    "library_size_before": 200000,
+    "library_size_after": 199600
+  },
+  "process_peak_rss_mib": 156.1
+}

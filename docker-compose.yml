@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Runnable stack: the phash duplicate-lookup API with its fixed-seed fixture.
+# Build/run:  docker compose up --build
+services:
+  phash-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: phash-duplicate-api:1.0.0
+    container_name: phash-api
+    ports:
+      - "8000:8000"
+    environment:
+      PHASH_FIXTURE: /app/data/fixture.json
+      PHASH_LIB: /app/build/libphash_engine.so
+    restart: unless-stopped
+    # The native library is CPU-dispatched at runtime; no special flags needed.
+    # POPCNT/AVX2 are used when present, scalar code otherwise.

@@ -1,0 +1,7 @@
+.venv/
+build/
+__pycache__/
+*.pyc
+.git/
+.pytest_cache/
+data/verification_report.json
