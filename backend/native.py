@@ -37,6 +37,16 @@ class _CCandidate(ctypes.Structure):
     ]
 
 
+class _CInventoryEdge(ctypes.Structure):
+    _fields_ = [
+        ("manuscript_a", ctypes.c_uint32),
+        ("manuscript_b", ctypes.c_uint32),
+        ("version_a", ctypes.c_uint32),
+        ("version_b", ctypes.c_uint32),
+        ("distance", ctypes.c_int32),
+    ]
+
+
 def _locate_library() -> str:
     for path in _LIB_PATH_CANDIDATES:
         if path and os.path.exists(path):
@@ -95,8 +105,36 @@ _lib.phash_search_pinned.restype = ctypes.c_int
 _lib.phash_snapshot_unpin.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _lib.phash_snapshot_unpin.restype = None
 
+_lib.phash_inventory_run.argtypes = [
+    ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64)]
+_lib.phash_inventory_run.restype = ctypes.c_void_p
+_lib.phash_inventory_destroy.argtypes = [ctypes.c_void_p]
+_lib.phash_inventory_destroy.restype = None
+_lib.phash_inventory_node_count.argtypes = [ctypes.c_void_p]
+_lib.phash_inventory_node_count.restype = ctypes.c_size_t
+_lib.phash_inventory_edge_count.argtypes = [ctypes.c_void_p]
+_lib.phash_inventory_edge_count.restype = ctypes.c_size_t
+_lib.phash_inventory_group_count.argtypes = [ctypes.c_void_p]
+_lib.phash_inventory_group_count.restype = ctypes.c_size_t
+_lib.phash_inventory_group_size.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+_lib.phash_inventory_group_size.restype = ctypes.c_size_t
+_lib.phash_inventory_group_tree_size.argtypes = [
+    ctypes.c_void_p, ctypes.c_size_t]
+_lib.phash_inventory_group_tree_size.restype = ctypes.c_size_t
+_lib.phash_inventory_group_manuscripts.argtypes = [
+    ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32)]
+_lib.phash_inventory_group_manuscripts.restype = None
+_lib.phash_inventory_group_tree.argtypes = [
+    ctypes.c_void_p, ctypes.c_size_t,
+    ctypes.POINTER(_CInventoryEdge)]
+_lib.phash_inventory_group_tree.restype = None
+
 ROUTE_REF = 0
 ROUTE_ENGINE = 1
+
+
+class InventoryError(Exception):
+    """Raised when the native inventory call rejects its arguments."""
 
 
 class UnknownVersionError(Exception):
@@ -212,3 +250,49 @@ class NativeStore:
         if rc != 0:
             raise RuntimeError(f"phash_delist failed with code {rc}")
         return int(new_size.value)
+
+    def inventory(self, max_distance: int) -> tuple[
+            list[dict], int, int, int]:
+        """Run the image-library inventory against the snapshot active now.
+
+        Pins the active snapshot inside the native layer, so a concurrent
+        delist never changes this run. Returns (groups, node_count,
+        edge_count, peak_scratch_bytes). Each group is
+        {"manuscripts": [...], "tree": [InventoryEdge-compatible dicts]}.
+        """
+        if not 0 <= max_distance <= 2:
+            raise InventoryError("max_distance must be between 0 and 2")
+        peak = ctypes.c_uint64(0)
+        handle = _lib.phash_inventory_run(
+            self._handle, max_distance, ctypes.byref(peak))
+        if not handle:
+            raise InventoryError(
+                f"phash_inventory_run rejected max_distance={max_distance}")
+        try:
+            n_groups = _lib.phash_inventory_group_count(handle)
+            node_count = _lib.phash_inventory_node_count(handle)
+            edge_count = _lib.phash_inventory_edge_count(handle)
+            groups: list[dict] = []
+            for g in range(n_groups):
+                size = _lib.phash_inventory_group_size(handle, g)
+                m_arr = (ctypes.c_uint32 * size)()
+                _lib.phash_inventory_group_manuscripts(handle, g, m_arr)
+                tree_size = _lib.phash_inventory_group_tree_size(handle, g)
+                e_arr = (_CInventoryEdge * tree_size)()
+                _lib.phash_inventory_group_tree(handle, g, e_arr)
+                groups.append({
+                    "manuscripts": [int(m_arr[i]) for i in range(size)],
+                    "tree": [
+                        {
+                            "manuscript_a": e.manuscript_a,
+                            "manuscript_b": e.manuscript_b,
+                            "version_a": e.version_a,
+                            "version_b": e.version_b,
+                            "distance": e.distance,
+                        }
+                        for e in e_arr
+                    ],
+                })
+            return groups, int(node_count), int(edge_count), int(peak.value)
+        finally:
+            _lib.phash_inventory_destroy(handle)

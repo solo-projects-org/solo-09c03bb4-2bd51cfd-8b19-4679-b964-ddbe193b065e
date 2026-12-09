@@ -1,0 +1,72 @@
+{
+  "repeats": 21,
+  "budgets": {
+    "max_median_ratio_vs_ref_search": 30.0,
+    "max_scratch_mib": 64.0
+  },
+  "stock_fixture": {
+    "versions": 200000,
+    "ref_search_32img_median_ms": 317.845,
+    "runs": {
+      "max_distance_0": {
+        "median_ms": 52.779,
+        "group_count": 1,
+        "node_count": 40000,
+        "edge_count": 1,
+        "peak_scratch_mib": 7.005,
+        "ratio_vs_ref_search": 0.166
+      },
+      "max_distance_1": {
+        "median_ms": 53.95,
+        "group_count": 1,
+        "node_count": 40000,
+        "edge_count": 1,
+        "peak_scratch_mib": 7.005,
+        "ratio_vs_ref_search": 0.17
+      },
+      "max_distance_2": {
+        "median_ms": 62.104,
+        "group_count": 1,
+        "node_count": 40000,
+        "edge_count": 1,
+        "peak_scratch_mib": 7.005,
+        "ratio_vs_ref_search": 0.195
+      }
+    }
+  },
+  "dense_worst_case": {
+    "versions": 200003,
+    "runs": {
+      "max_distance_0": {
+        "median_ms": 185.905,
+        "group_count": 4405,
+        "node_count": 56154,
+        "edge_count": 43532,
+        "peak_scratch_mib": 7.196
+      },
+      "max_distance_1": {
+        "median_ms": 248.141,
+        "group_count": 4000,
+        "node_count": 56154,
+        "edge_count": 132372,
+        "peak_scratch_mib": 10.196
+      },
+      "max_distance_2": {
+        "median_ms": 304.004,
+        "group_count": 4014,
+        "node_count": 56154,
+        "edge_count": 260244,
+        "peak_scratch_mib": 16.964
+      }
+    }
+  },
+  "process_peak_rss_mib": 198.4,
+  "acceptance": {
+    "median_ratio": 0.195,
+    "median_ratio_ok": true,
+    "stock_scratch_mib": 7.005,
+    "stock_scratch_ok": true,
+    "dense_scratch_ok": true,
+    "passed": true
+  }
+}

@@ -102,3 +102,48 @@ class StatusResponse(BaseModel):
     library_size: int
     cpu: dict[str, bool]
     active_snapshot: str
+
+
+# ---------------------------------------------------------------------------
+# Image-library inventory: connected components of manuscripts that may share
+# in-library images, with a minimum spanning tree of connections per group.
+# ---------------------------------------------------------------------------
+class InventoryRequest(BaseModel):
+    max_distance: int = Field(
+        ..., ge=0, le=2,
+        description="Hamming distance cap (0..2); a manuscript pair is "
+                    "adjacent when any of their in-library versions is within "
+                    "this distance")
+
+
+class InventoryEdge(BaseModel):
+    manuscript_a: int
+    manuscript_b: int
+    version_a: int = Field(
+        ..., description="version of manuscript_a in the closest version pair")
+    version_b: int = Field(
+        ..., description="version of manuscript_b in the closest version pair")
+    distance: int = Field(..., description="Hamming distance of that pair")
+
+
+class InventoryGroup(BaseModel):
+    manuscripts: list[int] = Field(
+        ..., description="manuscript ids of the group, ascending")
+    tree: list[InventoryEdge] = Field(
+        ..., description="minimum spanning tree connecting every member")
+
+
+class InventoryResponse(BaseModel):
+    library_size: int
+    max_distance: int
+    group_count: int
+    groups: list[InventoryGroup]
+    node_count: int = Field(
+        ..., description="manuscripts present in the pinned snapshot")
+    edge_count: int = Field(
+        ..., description="distinct adjacency edges built before spanning")
+    peak_scratch_bytes: int = Field(
+        ..., description="high-water mark of grouping index + working memory")
+    elapsed_ms: float
+    cpu: dict[str, bool]
+    active_snapshot: str

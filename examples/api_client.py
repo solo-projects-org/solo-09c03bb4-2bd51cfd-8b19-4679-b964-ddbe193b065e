@@ -64,6 +64,18 @@ def main() -> None:
     print(f"delist rejected as expected: HTTP {status}")
     print("  detail:", body["detail"])
 
+    status, body = post("/inventory", {"max_distance": 2})
+    print(f"inventory HTTP {status}: {body['group_count']} group(s) over "
+          f"{body['node_count']} manuscripts, {body['edge_count']} edges, "
+          f"{body['elapsed_ms']:.3f} ms, "
+          f"scratch {body['peak_scratch_bytes']} bytes")
+    for group in body["groups"][:5]:
+        print(f"  group {group['manuscripts']}:")
+        for e in group["tree"]:
+            print(f"    m{e['manuscript_a']}v{e['version_a']} -- "
+                  f"m{e['manuscript_b']}v{e['version_b']} "
+                  f"distance={e['distance']}")
+
 
 if __name__ == "__main__":
     main()

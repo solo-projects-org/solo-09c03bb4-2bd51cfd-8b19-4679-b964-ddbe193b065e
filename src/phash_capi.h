@@ -24,6 +24,11 @@ typedef struct {
     uint64_t hash;
 } PhashVersion;
 
+// Opaque inventory result. Allocated by phash_inventory_run and released with
+// phash_inventory_destroy; valid until destroyed even if the store snapshot
+// changes (the run pins its own immutable snapshot).
+typedef struct PhashInventory PhashInventory;
+
 // Create / destroy an in-memory store seeded with the given library versions.
 PhashStore* phash_store_create(const PhashVersion* versions, size_t n);
 void        phash_store_destroy(PhashStore* store);
@@ -66,6 +71,38 @@ int phash_search_pinned(const PhashStore* store, const void* pin,
                         int route, PhashCandidate* out, size_t out_capacity,
                         uint32_t* real_count);
 void phash_snapshot_unpin(const PhashStore* store, const void* pin);
+
+// Image-library inventory. Pins the snapshot active at call time, builds the
+// connected-component grouping (transitive adjacency) for pairs whose closest
+// version distance is <= max_distance (0..2), and returns one MST per group
+// with >= 2 manuscripts. Returns NULL on an invalid threshold.
+PhashInventory* phash_inventory_run(const PhashStore* store,
+                                    int max_distance,
+                                    uint64_t* peak_scratch_bytes);
+void phash_inventory_destroy(PhashInventory* inv);
+
+// Whole-run counters.
+size_t phash_inventory_node_count(const PhashInventory* inv);
+size_t phash_inventory_edge_count(const PhashInventory* inv);
+size_t phash_inventory_group_count(const PhashInventory* inv);
+
+// Group accessors. Group manuscripts are written into manuscripts_out (caller
+// sized via phash_inventory_group_size); tree edges into edges_out sized via
+// phash_inventory_group_tree_size.
+size_t phash_inventory_group_size(const PhashInventory* inv, size_t group);
+size_t phash_inventory_group_tree_size(const PhashInventory* inv,
+                                       size_t group);
+void phash_inventory_group_manuscripts(const PhashInventory* inv,
+                                       size_t group, uint32_t* manuscripts_out);
+typedef struct {
+    uint32_t manuscript_a;
+    uint32_t manuscript_b;
+    uint32_t version_a;
+    uint32_t version_b;
+    int32_t  distance;
+} PhashInventoryEdge;
+void phash_inventory_group_tree(const PhashInventory* inv, size_t group,
+                                PhashInventoryEdge* edges_out);
 
 #ifdef __cplusplus
 }

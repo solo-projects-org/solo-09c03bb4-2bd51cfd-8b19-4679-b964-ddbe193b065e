@@ -6,6 +6,7 @@ Endpoints:
   GET  /status            active snapshot size and CPU features
   POST /search            batch lookup (route ref | engine | both)
   POST /delist            atomic batch delist, all-or-nothing
+  POST /inventory         shared-image manuscript groups + MST connections
 
 Snapshot semantics: every search takes the shared handle of the snapshot that
 is active at the moment the batch starts. A concurrent delist swaps a new
@@ -23,8 +24,10 @@ from fastapi import FastAPI, HTTPException
 from .native import (NativeStore, ROUTE_ENGINE, ROUTE_REF,
                      UnknownVersionError)
 from .schemas import (Candidate, DelistRejected, DelistRequest,
-                      DelistResponse, QueryResult, SearchRequest,
-                      SearchResponse, StatusResponse, parse_hash64)
+                      DelistResponse, InventoryEdge, InventoryGroup,
+                      InventoryRequest, InventoryResponse, QueryResult,
+                      SearchRequest, SearchResponse, StatusResponse,
+                      parse_hash64)
 
 FIXTURE_PATH = os.environ.get(
     "PHASH_FIXTURE",
@@ -174,3 +177,39 @@ def delist(req: DelistRequest):
 
 def _exists(store: NativeStore, manuscript_id: int, version_id: int) -> bool:
     return store.contains(manuscript_id, version_id)
+
+
+@app.post("/inventory", response_model=InventoryResponse)
+def inventory(req: InventoryRequest):
+    """Image-library inventory.
+
+    Groups manuscripts whose in-library versions are connected by Hamming
+    distance <= max_distance (transitive closure), and returns the minimum
+    spanning tree of each group with >= 2 members. The run pins the snapshot
+    active at request start: concurrent delists swap a new snapshot but never
+    alter this answer; the next inventory recomputes against the updated list.
+    """
+    store: NativeStore = app.state.store
+    started = time.perf_counter()
+    groups_raw, node_count, edge_count, peak_scratch = store.inventory(
+        req.max_distance)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    groups = [
+        InventoryGroup(
+            manuscripts=g["manuscripts"],
+            tree=[InventoryEdge(**e) for e in g["tree"]],
+        )
+        for g in groups_raw
+    ]
+    return InventoryResponse(
+        library_size=store.size,
+        max_distance=req.max_distance,
+        group_count=len(groups),
+        groups=groups,
+        node_count=node_count,
+        edge_count=edge_count,
+        peak_scratch_bytes=peak_scratch,
+        elapsed_ms=elapsed_ms,
+        cpu=app.state.cpu,
+        active_snapshot=f"epoch-{app.state.snapshot_epoch}",
+    )

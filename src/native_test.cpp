@@ -4,12 +4,17 @@
 //   * delist all-or-nothing and snapshot isolation
 //   * timed batch runs for both routes after a warm-up
 #include "phash_engine.h"
+#include "phash_inventory.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <random>
 #include <set>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 using namespace phash;
@@ -36,12 +41,207 @@ static bool same(const std::vector<Candidate>& a,
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Inventory correctness: independent brute-force oracle over a small library.
+// Builds the manuscript graph (closest-pair edge weights), connected
+// components and a deterministic Kruskal MST, then compares field by field.
+// ---------------------------------------------------------------------------
+static int hamming(uint64_t a, uint64_t b) {
+    return __builtin_popcountll(a ^ b);
+}
+
+struct OracleEdge {
+    int distance;
+    uint32_t va, vb;
+};
+
+static bool inventory_oracle_check(const std::vector<Version>& lib,
+                                   int max_distance) {
+    Snapshot snap = build_snapshot(std::vector<Version>(lib));
+    InventoryResult got = inventory(snap, max_distance);
+
+    std::map<uint32_t, std::vector<std::pair<uint32_t, uint64_t>>> per;
+    for (const auto& v : lib)
+        per[v.manuscript_id].push_back({v.version_id, v.hash});
+    std::vector<uint32_t> mids;
+    for (auto& kv : per) mids.push_back(kv.first);
+
+    // Brute-force closest-pair edge between every manuscript pair.
+    std::map<std::pair<uint32_t, uint32_t>, OracleEdge> edges;
+    std::map<uint32_t, std::set<uint32_t>> adj;
+    for (std::size_t i = 0; i < mids.size(); ++i) {
+        for (std::size_t j = i + 1; j < mids.size(); ++j) {
+            const uint32_t a = mids[i], b = mids[j];
+            bool any = false;
+            int best_d = 99;
+            uint32_t best_va = 0, best_vb = 0;
+            for (auto& va : per[a])
+                for (auto& vb : per[b]) {
+                    int d = hamming(va.second, vb.second);
+                    if (d <= max_distance &&
+                        (!any || d < best_d ||
+                         (d == best_d &&
+                          (va.first < best_va ||
+                           (va.first == best_va && vb.first < best_vb))))) {
+                        any = true;
+                        best_d = d;
+                        best_va = va.first;
+                        best_vb = vb.first;
+                    }
+                }
+            if (any) {
+                edges[{a, b}] = OracleEdge{best_d, best_va, best_vb};
+                adj[a].insert(b);
+                adj[b].insert(a);
+            }
+        }
+    }
+
+    // Connected components with >= 2 members.
+    std::set<uint32_t> seen;
+    std::vector<std::vector<uint32_t>> exp_groups;
+    for (uint32_t m : mids) {
+        if (seen.count(m)) continue;
+        std::vector<uint32_t> comp;
+        std::vector<uint32_t> stack{m};
+        while (!stack.empty()) {
+            uint32_t x = stack.back();
+            stack.pop_back();
+            if (seen.count(x)) continue;
+            seen.insert(x);
+            comp.push_back(x);
+            for (uint32_t y : adj[x])
+                if (!seen.count(y)) stack.push_back(y);
+        }
+        std::sort(comp.begin(), comp.end());
+        if (comp.size() >= 2) exp_groups.push_back(comp);
+    }
+    std::sort(exp_groups.begin(), exp_groups.end(),
+              [](const auto& a, const auto& b) { return a.front() < b.front(); });
+
+    bool ok = got.groups.size() == exp_groups.size();
+    CHECK(ok, "inventory: group count matches oracle");
+    CHECK(got.node_count == mids.size(), "inventory: node count");
+    CHECK(got.edge_count == edges.size(), "inventory: edge count");
+    if (!ok) return false;
+
+    for (std::size_t gi = 0; gi < exp_groups.size(); ++gi) {
+        const auto& exp = exp_groups[gi];
+        const auto& g = got.groups[gi];
+        CHECK(g.manuscripts == exp, "inventory: group members");
+        CHECK(g.tree.size() + 1 == exp.size(),
+              "inventory: MST has members-1 edges");
+
+        // Deterministic Kruskal over the brute-force edges of this component.
+        std::set<uint32_t> cs(exp.begin(), exp.end());
+        struct Row { int d; uint32_t a, b, va, vb; };
+        std::vector<Row> ce;
+        for (auto& kv : edges)
+            if (cs.count(kv.first.first) && cs.count(kv.first.second))
+                ce.push_back({kv.second.distance, kv.first.first,
+                              kv.first.second, kv.second.va, kv.second.vb});
+        std::sort(ce.begin(), ce.end(), [](const Row& x, const Row& y) {
+            if (x.d != y.d) return x.d < y.d;
+            if (x.a != y.a) return x.a < y.a;
+            return x.b < y.b;
+        });
+        std::map<uint32_t, uint32_t> parent;
+        for (uint32_t m : exp) parent[m] = m;
+        auto find = [&](uint32_t x) {
+            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+            return x;
+        };
+        std::vector<Row> exp_tree;
+        for (auto& r : ce)
+            if (find(r.a) != find(r.b)) {
+                parent[find(r.a)] = find(r.b);
+                exp_tree.push_back(r);
+            }
+        CHECK(g.tree.size() == exp_tree.size(), "inventory: tree length");
+        for (std::size_t t = 0; t < exp_tree.size(); ++t) {
+            const auto& e = g.tree[t];
+            const auto& x = exp_tree[t];
+            CHECK(e.distance == x.d && e.manuscript_a == x.a &&
+                      e.manuscript_b == x.b && e.version_a == x.va &&
+                      e.version_b == x.vb,
+                  "inventory: MST edge + closest version pair");
+        }
+    }
+    return true;
+}
+
+static void run_inventory_tests() {
+    std::printf("[inventory] hand-built topology\n");
+    {
+        // Two clusters plus an isolated manuscript; ties and chains included.
+        std::vector<Version> lib = {
+            {0x0000000000000000ULL, 1, 1},
+            {0x0000000000000001ULL, 1, 2},
+            {0x0000000000000003ULL, 2, 1},  // d1 from m1v2, d2 from m1v1
+            {0x8000000000000000ULL, 3, 1},  // d1 from m1v1
+            {0xFFFFFFFF00000000ULL, 4, 1},  // isolated
+            {0x0000000000000F00ULL, 5, 1},
+            {0x0000000000000F01ULL, 6, 1},  // d1 from m5
+        };
+        for (int t = 0; t <= 2; ++t)
+            inventory_oracle_check(lib, t);
+    }
+    std::printf("[inventory] randomized libraries vs brute-force oracle\n");
+    std::mt19937_64 rng(0x1234ABCD5678ULL);
+    for (int trial = 0; trial < 40; ++trial) {
+        std::vector<Version> lib;
+        const uint32_t nms = 1 + rng() % 16;
+        std::set<uint32_t> used;
+        uint32_t next_m = 1;
+        for (uint32_t k = 0; k < nms; ++k) {
+            uint32_t m = next_m + static_cast<uint32_t>(rng() % 3);
+            while (used.count(m)) ++m;
+            used.insert(m);
+            next_m = m + 1;
+            const uint64_t base = rng();
+            const uint32_t nver = 1 + rng() % 3;
+            for (uint32_t v = 1; v <= nver; ++v) {
+                uint64_t h = (rng() % 4 == 0u) ? rng() : base;
+                int flips = rng() % 4;
+                for (int f = 0; f < flips; ++f)
+                    h ^= 1ULL << (rng() % 64);
+                lib.push_back({h, m, v});
+            }
+        }
+        for (int t = 0; t <= 2; ++t)
+            inventory_oracle_check(lib, t);
+    }
+    std::printf("[inventory] invalid threshold rejected\n");
+    {
+        std::vector<Version> lib{{0x1ULL, 1, 1}, {0x2ULL, 2, 1}};
+        Snapshot snap = build_snapshot(std::move(lib));
+        bool threw = false;
+        try { (void)inventory(snap, 3); }
+        catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw, "inventory: max_distance=3 throws");
+        threw = false;
+        try { (void)inventory(snap, -1); }
+        catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw, "inventory: max_distance=-1 throws");
+    }
+    std::printf("[inventory] empty snapshot returns no groups\n");
+    {
+        Snapshot empty = build_snapshot({});
+        InventoryResult r = inventory(empty, 2);
+        CHECK(r.groups.empty() && r.node_count == 0 && r.edge_count == 0,
+              "inventory: empty snapshot");
+    }
+}
+
 int main(int argc, char** argv) {
     const std::size_t n_versions = argc > 1 ? std::atoll(argv[1]) : 200000;
     const std::size_t n_queries  = argc > 2 ? std::atoll(argv[2]) : 32;
     const uint32_t k             = argc > 3 ? static_cast<uint32_t>(std::atoi(argv[3])) : 5;
 
     std::printf("CPU: popcnt=%d avx2=%d\n", cpu_has_popcnt(), cpu_has_avx2());
+
+    // --- Inventory grouping + MST against a brute-force oracle ------------
+    run_inventory_tests();
 
     // --- Build a deterministic synthetic library -------------------------
     std::mt19937_64 rng(0x5EED1234ABCDULL);

@@ -106,6 +106,63 @@ with TestClient(app) as client:
     check(isinstance(hit["results"][0]["candidates"], list),
           "search remains available during/after delist operations")
 
+    print("[http] inventory grouping, validation and snapshot semantics")
+    # Validation: threshold must be 0..2 (Pydantic -> 422).
+    check(client.post("/inventory", json={"max_distance": 3}).status_code == 422,
+          "max_distance=3 rejected with 422")
+    check(client.post("/inventory", json={"max_distance": -1}).status_code == 422,
+          "max_distance=-1 rejected with 422")
+    check(client.post("/inventory", json={}).status_code == 422,
+          "missing max_distance rejected with 422")
+
+    inv = client.post("/inventory", json={"max_distance": 2})
+    check(inv.status_code == 200, f"POST /inventory -> {inv.status_code}")
+    body = inv.json()
+    check(body["library_size"] == client.get("/status").json()["library_size"],
+          "inventory reports the active snapshot library size")
+    check(body["node_count"] == 40_000, "inventory node count = manuscripts present")
+    check(isinstance(body["groups"], list) and body["group_count"] == len(body["groups"]),
+          "group_count matches payload")
+    check(body["peak_scratch_bytes"] <= 64 * 1024 * 1024,
+          "grouping index + working memory within 64 MiB")
+    # The fixture forces manuscripts 333 and 777 to share an exact hash
+    # (distance 0), so they must form a group connected by one distance-0 edge.
+    found = [g for g in body["groups"] if g["manuscripts"] == [333, 777]]
+    check(len(found) == 1, "forced shared-image manuscripts 333/777 grouped")
+    if found:
+        tree = found[0]["tree"]
+        check(len(tree) == 1 and tree[0]["distance"] == 0,
+              "two-node group MST is the single distance-0 connection")
+        check({tree[0]["manuscript_a"], tree[0]["manuscript_b"]} == {333, 777},
+              "MST edge names both manuscripts with their version ids")
+    # Every reported group has >= 2 members and exactly members-1 tree edges.
+    check(all(len(g["manuscripts"]) >= 2 and
+              len(g["tree"]) == len(g["manuscripts"]) - 1
+              for g in body["groups"]),
+          "only multi-manuscript groups, each with a spanning tree")
+    check(all(g["manuscripts"] == sorted(g["manuscripts"]) for g in body["groups"]),
+          "group manuscript ids are ascending")
+    check(all(0 <= e["distance"] <= 2
+              for g in body["groups"] for e in g["tree"]),
+          "every tree edge respects the requested distance cap")
+
+    # Threshold monotonicity: raising the cap can only add edges/groups.
+    inv0 = client.post("/inventory", json={"max_distance": 0}).json()
+    inv1 = client.post("/inventory", json={"max_distance": 1}).json()
+    check(inv0["edge_count"] <= inv1["edge_count"] <= body["edge_count"],
+          "edge count is monotone in max_distance")
+
+    # Snapshot semantics: fully delisting one side dissolves the 333/777 group
+    # for the NEXT inventory, while an in-flight-style pinned answer is stable.
+    targets_333 = [{"manuscript_id": 333, "version_id": v} for v in range(1, 6)]
+    r = client.post("/delist", json={"targets": targets_333})
+    check(r.status_code == 200, "delist all five versions of manuscript 333")
+    after = client.post("/inventory", json={"max_distance": 2}).json()
+    check(not any(333 in g["manuscripts"] for g in after["groups"]),
+          "next inventory recomputes against the updated in-library list")
+    check(after["node_count"] == body["node_count"] - 1,
+          "delisted manuscript disappears from inventory nodes")
+
 print()
 if failures:
     print(f"{failures} HTTP CHECK(S) FAILED")

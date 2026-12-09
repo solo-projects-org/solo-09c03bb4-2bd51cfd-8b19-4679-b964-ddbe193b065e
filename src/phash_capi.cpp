@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "phash_capi.h"
 #include "phash_engine.h"
+#include "phash_inventory.h"
 
 #include <atomic>
 #include <mutex>
@@ -8,6 +9,7 @@
 #include <vector>
 
 using phash::Candidate;
+using phash::InventoryResult;
 using phash::Snapshot;
 using phash::Version;
 
@@ -15,6 +17,13 @@ struct PhashStore {
     mutable std::mutex                    mu;
     Snapshot                              active;      // guarded by mu
     mutable std::unordered_map<const void*, Snapshot> pins;  // guarded by mu
+};
+
+// Owns the immutable snapshot the run pinned plus its fully materialized
+// result, so answers stay valid regardless of later delist swaps.
+struct PhashInventory {
+    Snapshot        pinned;
+    InventoryResult result;
 };
 
 namespace {
@@ -141,6 +150,71 @@ int phash_search_pinned(const PhashStore* store, const void* pin,
 void phash_snapshot_unpin(const PhashStore* store, const void* pin) {
     std::lock_guard<std::mutex> lock(store->mu);
     store->pins.erase(pin);
+}
+
+PhashInventory* phash_inventory_run(const PhashStore* store,
+                                    int max_distance,
+                                    uint64_t* peak_scratch_bytes) {
+    if (max_distance < 0 || max_distance > 2) return nullptr;
+    auto* inv = new PhashInventory();
+    {
+        // Pin the snapshot active when the request starts; concurrent delists
+        // swap a new snapshot but this run keeps its own shared handle.
+        std::lock_guard<std::mutex> lock(store->mu);
+        inv->pinned = store->active;
+    }
+    try {
+        inv->result = phash::inventory(inv->pinned, max_distance);
+    } catch (...) {
+        delete inv;
+        return nullptr;
+    }
+    if (peak_scratch_bytes)
+        *peak_scratch_bytes = inv->result.metrics.peak_scratch_bytes;
+    return inv;
+}
+
+void phash_inventory_destroy(PhashInventory* inv) { delete inv; }
+
+size_t phash_inventory_node_count(const PhashInventory* inv) {
+    return inv->result.node_count;
+}
+
+size_t phash_inventory_edge_count(const PhashInventory* inv) {
+    return inv->result.edge_count;
+}
+
+size_t phash_inventory_group_count(const PhashInventory* inv) {
+    return inv->result.groups.size();
+}
+
+size_t phash_inventory_group_size(const PhashInventory* inv, size_t group) {
+    if (group >= inv->result.groups.size()) return 0;
+    return inv->result.groups[group].manuscripts.size();
+}
+
+size_t phash_inventory_group_tree_size(const PhashInventory* inv,
+                                       size_t group) {
+    if (group >= inv->result.groups.size()) return 0;
+    return inv->result.groups[group].tree.size();
+}
+
+void phash_inventory_group_manuscripts(const PhashInventory* inv,
+                                       size_t group, uint32_t* manuscripts_out) {
+    const auto& g = inv->result.groups[group];
+    for (std::size_t i = 0; i < g.manuscripts.size(); ++i)
+        manuscripts_out[i] = g.manuscripts[i];
+}
+
+void phash_inventory_group_tree(const PhashInventory* inv, size_t group,
+                                PhashInventoryEdge* edges_out) {
+    const auto& g = inv->result.groups[group];
+    for (std::size_t i = 0; i < g.tree.size(); ++i) {
+        const auto& e = g.tree[i];
+        edges_out[i] = PhashInventoryEdge{
+            e.manuscript_a, e.manuscript_b, e.version_a, e.version_b,
+            e.distance};
+    }
 }
 
 }  // extern "C"

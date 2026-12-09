@@ -45,3 +45,13 @@ curl -sS -o /tmp/phash_409.json -w 'HTTP %{http_code}\n' \
         {"manuscript_id": 999999, "version_id": 42}
       ]}'
 cat /tmp/phash_409.json; echo
+
+echo "== inventory: shared-image manuscript groups, cap hamming distance 2 =="
+curl -sS -X POST "$BASE/inventory" \
+  -H 'Content-Type: application/json' \
+  -d '{"max_distance": 2}'; echo
+
+echo "== inventory with cap 0 (exact-hash sharing only) =="
+curl -sS -X POST "$BASE/inventory" \
+  -H 'Content-Type: application/json' \
+  -d '{"max_distance": 0}'; echo
